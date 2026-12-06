@@ -1,387 +1,771 @@
 <?php
 // user_dashboard.php
 require_once "auth_guard.php";
-require_role("user");
-require_once "config.php";
+require_login();
 
-$user_id = (int)$_SESSION["user_id"];
-$csrf = ensure_csrf_token();
-$msg = "";
-$err = "";
+$userId = (int)($_SESSION["user_id"] ?? 0);
+$userName = (string)($_SESSION["full_name"] ?? $_SESSION["user_name"] ?? "Përdorues");
+$userRole = current_user_role();
 
-function upload_document_photo(array $file, ?string &$errorMsg): ?string
-{
-    $errorMsg = null;
-    if (($file["error"] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
-        return null;
-    }
-    if (($file["error"] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
-        $errorMsg = "Ngarkimi i fotos dështoi. Provoni përsëri.";
-        return null;
-    }
-    if (($file["size"] ?? 0) > 5 * 1024 * 1024) {
-        $errorMsg = "Fotoja nuk duhet të kalojë 5 MB.";
-        return null;
-    }
-
-    $tmpName = $file["tmp_name"] ?? "";
-    $finfo = finfo_open(FILEINFO_MIME_TYPE);
-    $mime = $finfo ? finfo_file($finfo, $tmpName) : mime_content_type($tmpName);
-    if ($finfo) {
-        finfo_close($finfo);
-    }
-
-    $allowed = [
-        "image/jpeg" => "jpg",
-        "image/png"  => "png",
-        "image/webp" => "webp",
-    ];
-    if (!isset($allowed[$mime])) {
-        $errorMsg = "Lejohen vetëm foto JPG, PNG ose WEBP.";
-        return null;
-    }
-
-    $uploadDir = __DIR__ . DIRECTORY_SEPARATOR . "uploads";
-    if (!is_dir($uploadDir)) {
-        mkdir($uploadDir, 0775, true);
-    }
-
-    $filename = "doc_" . uniqid("", true) . "." . $allowed[$mime];
-    $destPath = $uploadDir . DIRECTORY_SEPARATOR . $filename;
-
-    if (!move_uploaded_file($tmpName, $destPath)) {
-        $errorMsg = "Nuk u arrit të ruhet fotoja në dosjen uploads/.";
-        return null;
-    }
-
-    return "uploads/" . $filename;
+if ($userRole === "admin") {
+    header("Location: admin_dashboard.php?page=dashboard");
+    exit;
 }
 
-$userStmt = $conn->prepare("SELECT full_name, username, email, department FROM users WHERE id = :uid LIMIT 1");
-$userStmt->execute([":uid" => $user_id]);
-$profile = $userStmt->fetch();
-
-$katStmt = $conn->query("SELECT id, emri, kodi FROM kategorite ORDER BY emri ASC");
-$kategorite = $katStmt->fetchAll();
-
-// Regjistrimi i një dokumenti të ri
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["create_doc"])) {
-    if (!verify_csrf_token($_POST["csrf_token"] ?? null)) {
-        $err = "Token i pavlefshëm CSRF.";
-    } else {
-        $titulli = trim($_POST["titulli"] ?? "");
-        $nr_protokollit = trim($_POST["numri_protokollit"] ?? "");
-        $kategoria_id = (int)($_POST["kategoria_id"] ?? 0);
-        $versioni = trim($_POST["versioni"] ?? "v1.0");
-        $statusi = $_POST["statusi"] ?? "Aktiv";
-        $pershkrimi = trim($_POST["pershkrimi"] ?? "");
-
-        $allowedStatuses = ["Aktiv", "Ne shqyrtim", "I arkivuar"];
-        if (!in_array($statusi, $allowedStatuses, true)) {
-            $statusi = "Aktiv";
-        }
-
-        if ($titulli === "" || $nr_protokollit === "" || $kategoria_id <= 0) {
-            $err = "Plotësoni titullin, numrin e protokollit dhe kategorinë.";
-        } else {
-            $chk = $conn->prepare("SELECT id FROM dokumentet WHERE numri_protokollit = :nr LIMIT 1");
-            $chk->execute([":nr" => $nr_protokollit]);
-            if ($chk->fetch()) {
-                $err = "Ky numër protokolli ekziston tashmë.";
-            } else {
-                $uploadErr = null;
-                $fotoPath = null;
-                if (isset($_FILES["foto_dokumenti"])) {
-                    $fotoPath = upload_document_photo($_FILES["foto_dokumenti"], $uploadErr);
-                }
-
-                if ($uploadErr !== null) {
-                    $err = $uploadErr;
-                } else {
-                    $ins = $conn->prepare(
-                        "INSERT INTO dokumentet (titulli, numri_protokollit, kategoria_id, owner_id, statusi, versioni, pershkrimi, foto_path)
-                         VALUES (:tit, :nr, :kat, :oid, :st, :ver, :persh, :foto)"
-                    );
-                    $ins->execute([
-                        ":tit" => $titulli,
-                        ":nr" => $nr_protokollit,
-                        ":kat" => $kategoria_id,
-                        ":oid" => $user_id,
-                        ":st" => $statusi,
-                        ":ver" => $versioni !== "" ? $versioni : "v1.0",
-                        ":persh" => $pershkrimi !== "" ? $pershkrimi : null,
-                        ":foto" => $fotoPath
-                    ]);
-                    $msg = "Dokumenti u regjistrua me sukses në sistem.";
-                }
-            }
-        }
+$userInitials = "";
+$nameParts = preg_split('/\s+/', trim($userName)) ?: [];
+foreach (array_slice($nameParts, 0, 2) as $part) {
+    if ($part !== "") {
+        $userInitials .= strtoupper(substr($part, 0, 1));
     }
 }
-
-// Arkivimi i shpejtë i një dokumenti të përdoruesit
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["archive_doc"])) {
-    if (verify_csrf_token($_POST["csrf_token"] ?? null)) {
-        $docId = (int)($_POST["doc_id"] ?? 0);
-        if ($docId > 0) {
-            $upd = $conn->prepare("UPDATE dokumentet SET statusi = 'I arkivuar' WHERE id = :id AND owner_id = :uid");
-            $upd->execute([":id" => $docId, ":uid" => $user_id]);
-            $msg = "Dokumenti u kalua në statusin 'I arkivuar'.";
-        }
-    }
+if ($userInitials === "") {
+    $userInitials = "PD";
 }
 
-// Fshirja e një dokumenti të përdoruesit
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["delete_doc"])) {
-    if (verify_csrf_token($_POST["csrf_token"] ?? null)) {
-        $docId = (int)($_POST["doc_id"] ?? 0);
-        if ($docId > 0) {
-            $del = $conn->prepare("DELETE FROM dokumentet WHERE id = :id AND owner_id = :uid");
-            $del->execute([":id" => $docId, ":uid" => $user_id]);
-            $msg = "Dokumenti u fshi me sukses.";
-        }
+$q = trim((string)($_GET["q"] ?? ""));
+$dbError = "";
+$myTotalDocs = 0;
+$myActiveDocs = 0;
+$myArchivedDocs = 0;
+$recentDocs = [];
+
+try {
+    $stmtTotal = $conn->prepare("SELECT COUNT(*) FROM dokumentet WHERE owner_id = :uid");
+    $stmtTotal->execute([":uid" => $userId]);
+    $myTotalDocs = (int)$stmtTotal->fetchColumn();
+
+    $stmtActive = $conn->prepare("SELECT COUNT(*) FROM dokumentet WHERE owner_id = :uid AND statusi = 'Aktiv'");
+    $stmtActive->execute([":uid" => $userId]);
+    $myActiveDocs = (int)$stmtActive->fetchColumn();
+
+    $stmtArchived = $conn->prepare("SELECT COUNT(*) FROM dokumentet WHERE owner_id = :uid AND statusi = 'I arkivuar'");
+    $stmtArchived->execute([":uid" => $userId]);
+    $myArchivedDocs = (int)$stmtArchived->fetchColumn();
+
+    $sqlDocs = "SELECT d.id, d.titulli, d.numri_protokollit, d.statusi, d.versioni,
+                       d.foto_path, d.created_at, k.emri AS kategoria
+                FROM dokumentet d
+                INNER JOIN kategorite k ON d.kategoria_id = k.id
+                WHERE d.owner_id = :uid";
+    $paramsDocs = [":uid" => $userId];
+
+    if ($q !== "") {
+        $sqlDocs .= " AND (d.titulli LIKE :q_t OR d.numri_protokollit LIKE :q_p OR k.emri LIKE :q_k)";
+        $like = "%" . $q . "%";
+        $paramsDocs[":q_t"] = $like;
+        $paramsDocs[":q_p"] = $like;
+        $paramsDocs[":q_k"] = $like;
     }
+    $sqlDocs .= " ORDER BY d.id DESC LIMIT 12";
+
+    $stmtDocs = $conn->prepare($sqlDocs);
+    $stmtDocs->execute($paramsDocs);
+    $recentDocs = $stmtDocs->fetchAll();
+} catch (Throwable $e) {
+    $dbError = "Nuk u arrit të lexohen të dhënat e dokumenteve për momentin.";
 }
 
-// Shtimi te të preferuarat
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["add_fav"])) {
-    if (verify_csrf_token($_POST["csrf_token"] ?? null)) {
-        $favDocId = (int)($_POST["fav_doc_id"] ?? 0);
-        if ($favDocId > 0) {
-            $insFav = $conn->prepare("INSERT IGNORE INTO te_preferuara_dok (user_id, dokument_id) VALUES (:uid, :did)");
-            $insFav->execute([":uid" => $user_id, ":did" => $favDocId]);
-            $msg = "Dokumenti u shtua te të preferuarat.";
-        }
+function ud_ext_badge(string $title, ?string $path): array {
+    $ext = strtolower(pathinfo((string)$path, PATHINFO_EXTENSION));
+    if ($ext === "" && preg_match('/\.(pdf|docx?|xlsx?|jpg|jpeg|png|webp)$/i', $title, $m)) {
+        $ext = strtolower($m[1]);
     }
+    return match ($ext) {
+        "pdf" => ["label" => "PDF", "bg" => "#ef4444", "fg" => "#ffffff"],
+        "doc", "docx" => ["label" => "DOCX", "bg" => "#2563eb", "fg" => "#ffffff"],
+        "xls", "xlsx" => ["label" => "XLSX", "bg" => "#16a34a", "fg" => "#ffffff"],
+        "jpg", "jpeg", "png", "webp" => ["label" => strtoupper($ext === "jpeg" ? "jpg" : $ext), "bg" => "#8b5cf6", "fg" => "#ffffff"],
+        default => ["label" => "DOK", "bg" => "#0284c7", "fg" => "#ffffff"],
+    };
 }
 
-if (isset($_GET["remove_fav"])) {
-    $remId = (int)$_GET["remove_fav"];
-    if ($remId > 0) {
-        $delFav = $conn->prepare("DELETE FROM te_preferuara_dok WHERE user_id = :uid AND dokument_id = :did");
-        $delFav->execute([":uid" => $user_id, ":did" => $remId]);
-        $msg = "Dokumenti u hoq nga lista e të preferuarave.";
+function ud_format_date(?string $rawDate): string {
+    if ($rawDate === null || trim($rawDate) === "") {
+        return "-";
     }
+    $ts = strtotime($rawDate);
+    if ($ts === false) {
+        return "-";
+    }
+    return date("d.m.Y", $ts);
 }
-
-$myDocsStmt = $conn->prepare(
-    "SELECT d.id, d.titulli, d.numri_protokollit, d.statusi, d.versioni, d.foto_path, d.created_at, k.emri AS kategoria
-     FROM dokumentet d
-     INNER JOIN kategorite k ON d.kategoria_id = k.id
-     WHERE d.owner_id = :uid
-     ORDER BY d.created_at DESC"
-);
-$myDocsStmt->execute([":uid" => $user_id]);
-$myDocs = $myDocsStmt->fetchAll();
-
-$allDocsStmt = $conn->query("SELECT id, numri_protokollit, titulli FROM dokumentet ORDER BY titulli ASC");
-$allDocs = $allDocsStmt->fetchAll();
-
-$favStmt = $conn->prepare(
-    "SELECT d.id, d.titulli, d.numri_protokollit, f.created_at
-     FROM te_preferuara_dok f
-     INNER JOIN dokumentet d ON f.dokument_id = d.id
-     WHERE f.user_id = :uid
-     ORDER BY f.created_at DESC"
-);
-$favStmt->execute([":uid" => $user_id]);
-$favorites = $favStmt->fetchAll();
 ?>
 <!DOCTYPE html>
 <html lang="sq">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Paneli i Përdoruesit - Arkiva Digjitale</title>
-    <link rel="shortcut icon" href="logo min.jpg" type="image/png">
-    <link rel="stylesheet" href="style.css">
+    <title>DigiArchive — Dashboard Përdoruesi</title>
+    <style>
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+            min-height: 100vh;
+            color: #ffffff;
+            background:
+                radial-gradient(ellipse 46% 72% at 0% 42%, rgba(34, 211, 238, 0.58) 0%, transparent 72%),
+                radial-gradient(ellipse 52% 76% at 96% 76%, rgba(168, 85, 247, 0.56) 0%, rgba(37, 99, 235, 0.25) 55%, transparent 80%),
+                linear-gradient(120deg, #020518 0%, #071347 50%, #190a54 100%);
+            background-attachment: fixed;
+            padding: 10px;
+        }
+
+        a {
+            color: #7dd3fc;
+            text-decoration: none;
+        }
+
+        .app-shell {
+            min-height: calc(100vh - 20px);
+            display: grid;
+            grid-template-columns: 218px 1fr;
+            border-radius: 22px;
+            overflow: hidden;
+            border: 1.5px solid rgba(125, 211, 252, 0.85);
+            box-shadow:
+                0 24px 64px rgba(2, 6, 23, 0.92),
+                0 0 38px rgba(56, 189, 248, 0.48),
+                0 0 52px rgba(168, 85, 247, 0.34);
+            background: linear-gradient(180deg, #03071d 0%, #081446 55%, #160c4a 100%);
+        }
+
+        .side-nav {
+            padding: 16px 12px 16px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            color: #ffffff;
+        }
+
+        .side-logo {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            padding-bottom: 14px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid rgba(125, 211, 252, 0.22);
+        }
+
+        .side-logo svg {
+            filter: drop-shadow(0 0 16px rgba(56, 189, 248, 0.9));
+        }
+
+        .side-logo-title {
+            font-size: 1.45rem;
+            font-weight: 800;
+            margin-top: 4px;
+            background: linear-gradient(95deg, #ffffff 0%, #67e8f9 52%, #e9d5ff 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.38));
+        }
+
+        .nav-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .nav-btn {
+            width: 100%;
+            border: 1px solid transparent;
+            background: transparent;
+            color: #f1f5f9;
+            padding: 10px 12px;
+            border-radius: 10px;
+            font-size: 1.02rem;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            cursor: pointer;
+            text-align: left;
+            transition: all 0.16s ease;
+        }
+
+        .nav-btn:hover {
+            background: rgba(56, 189, 248, 0.18);
+            color: #ffffff;
+            transform: translateX(3px);
+        }
+
+        .nav-btn.active {
+            background: linear-gradient(90deg, #1d6ff2 0%, #2563eb 55%, #38bdf8 100%);
+            border: 1.2px solid rgba(186, 230, 253, 0.95);
+            color: #ffffff;
+            font-weight: 700;
+            box-shadow: 0 0 22px rgba(56, 189, 248, 0.68), inset 0 0 10px rgba(255, 255, 255, 0.24);
+        }
+
+        .nav-btn-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .logout-link {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 12px 12px 2px;
+            color: #f8fafc;
+            font-size: 1.02rem;
+            font-weight: 600;
+            border-top: 1px solid rgba(125, 211, 252, 0.22);
+            transition: all 0.16s ease;
+        }
+
+        .logout-link:hover {
+            color: #fda4af;
+        }
+
+        .main-area {
+            position: relative;
+            margin: 6px;
+            border-radius: 20px;
+            border: 1.8px solid rgba(125, 211, 252, 0.9);
+            background:
+                radial-gradient(circle at 16% 20%, rgba(34, 211, 238, 0.28) 0%, transparent 46%),
+                radial-gradient(circle at 88% 82%, rgba(168, 85, 247, 0.38) 0%, transparent 52%),
+                linear-gradient(135deg, rgba(5, 15, 56, 0.96) 0%, rgba(11, 24, 78, 0.94) 55%, rgba(22, 12, 74, 0.97) 100%);
+            box-shadow:
+                0 0 32px rgba(34, 211, 238, 0.42),
+                0 0 46px rgba(168, 85, 247, 0.32),
+                inset 0 0 20px rgba(34, 211, 238, 0.18);
+            padding: 16px 22px 24px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .top-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .search-pill {
+            flex: 1;
+            max-width: 560px;
+            height: 39px;
+            border-radius: 999px;
+            background: rgba(241, 246, 255, 0.97);
+            border: 1.5px solid rgba(125, 211, 252, 0.95);
+            padding: 0 15px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            box-shadow: 0 6px 22px rgba(2, 6, 23, 0.5), 0 0 20px rgba(34, 211, 238, 0.35);
+        }
+
+        .search-pill input {
+            flex: 1;
+            border: none;
+            outline: none;
+            background: transparent;
+            color: #0f172a;
+            font-size: 0.88rem;
+            font-weight: 500;
+        }
+
+        .search-pill input::placeholder {
+            color: #475569;
+        }
+
+        .profile-pill {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            padding: 5px 12px 5px 6px;
+            border-radius: 999px;
+            background: rgba(11, 24, 78, 0.78);
+            border: 1.2px solid rgba(125, 211, 252, 0.55);
+            color: #ffffff;
+            box-shadow: 0 0 16px rgba(56, 189, 248, 0.24);
+        }
+
+        .profile-circle {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #22d3ee, #3b82f6 55%, #a855f7);
+            border: 1.6px solid #e0f2fe;
+            display: grid;
+            place-items: center;
+            font-size: 0.76rem;
+            font-weight: 800;
+            color: #ffffff;
+            box-shadow: 0 0 14px rgba(34, 211, 238, 0.65);
+        }
+
+        .hero-banner {
+            position: relative;
+            overflow: hidden;
+            background:
+                radial-gradient(circle at 86% 18%, rgba(168, 85, 247, 0.32), transparent 48%),
+                radial-gradient(circle at 14% 85%, rgba(34, 211, 238, 0.32), transparent 52%),
+                linear-gradient(135deg, rgba(13, 31, 94, 0.92) 0%, rgba(8, 17, 58, 0.96) 60%, rgba(24, 12, 78, 0.95) 100%);
+            border: 1.5px solid rgba(125, 211, 252, 0.85);
+            border-radius: 18px;
+            padding: 20px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 14px;
+            box-shadow:
+                0 18px 44px rgba(2, 6, 23, 0.76),
+                0 0 30px rgba(34, 211, 238, 0.28),
+                inset 0 0 18px rgba(56, 189, 248, 0.16);
+        }
+
+        .hero-tag {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.72rem;
+            font-weight: 800;
+            letter-spacing: 0.6px;
+            padding: 3px 10px;
+            border-radius: 999px;
+            margin-bottom: 6px;
+            color: #a5f3fc;
+            background: rgba(8, 145, 178, 0.25);
+            border: 1px solid rgba(103, 232, 249, 0.65);
+        }
+
+        .hero-banner h1 {
+            font-size: 1.5rem;
+            font-weight: 900;
+            background: linear-gradient(90deg, #ffffff 0%, #7dd3fc 52%, #e9d5ff 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.35));
+        }
+
+        .hero-banner p {
+            font-size: 0.88rem;
+            color: #cbd5e1;
+            margin-top: 4px;
+        }
+
+        .hero-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .btn-primary-glow {
+            height: 39px;
+            padding: 0 17px;
+            border-radius: 11px;
+            border: 1.3px solid rgba(224, 242, 254, 0.95);
+            background: linear-gradient(90deg, #06b6d4 0%, #2563eb 52%, #8b5cf6 100%);
+            color: #ffffff;
+            font-size: 0.86rem;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            box-shadow: 0 0 22px rgba(34, 211, 238, 0.55), 0 8px 20px rgba(2, 6, 23, 0.5);
+            transition: transform 0.16s ease, filter 0.16s ease;
+        }
+
+        .btn-primary-glow:hover {
+            transform: translateY(-1px);
+            filter: brightness(1.08);
+        }
+
+        .btn-secondary-glow {
+            height: 39px;
+            padding: 0 15px;
+            border-radius: 11px;
+            border: 1.2px solid rgba(125, 211, 252, 0.72);
+            background: rgba(11, 24, 78, 0.85);
+            color: #e0f2fe;
+            font-size: 0.85rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: transform 0.16s ease, border-color 0.16s ease;
+        }
+
+        .btn-secondary-glow:hover {
+            transform: translateY(-1px);
+            border-color: #bae6fd;
+        }
+
+        .alert-err {
+            background: rgba(239, 68, 68, 0.22);
+            border: 1px solid rgba(248, 113, 113, 0.72);
+            color: #fecaca;
+            padding: 10px 14px;
+            border-radius: 12px;
+            font-size: 0.86rem;
+        }
+
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 14px;
+        }
+
+        .kpi-card {
+            position: relative;
+            background: linear-gradient(150deg, rgba(14, 31, 94, 0.9) 0%, rgba(7, 15, 52, 0.96) 100%);
+            border: 1.4px solid rgba(103, 232, 249, 0.72);
+            border-radius: 17px;
+            padding: 17px 20px;
+            box-shadow: 0 14px 32px rgba(2, 6, 23, 0.68), 0 0 22px rgba(34, 211, 238, 0.24), inset 0 0 12px rgba(34, 211, 238, 0.1);
+            transition: transform 0.16s ease, box-shadow 0.16s ease;
+        }
+
+        .kpi-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 18px 36px rgba(2, 6, 23, 0.78), 0 0 28px rgba(34, 211, 238, 0.36);
+        }
+
+        .kpi-card.violet {
+            border-color: rgba(196, 181, 253, 0.78);
+            box-shadow: 0 14px 32px rgba(2, 6, 23, 0.68), 0 0 22px rgba(168, 85, 247, 0.26), inset 0 0 12px rgba(168, 85, 247, 0.12);
+        }
+
+        .kpi-card.emerald {
+            border-color: rgba(52, 211, 153, 0.78);
+            box-shadow: 0 14px 32px rgba(2, 6, 23, 0.68), 0 0 22px rgba(16, 185, 129, 0.26), inset 0 0 12px rgba(16, 185, 129, 0.12);
+        }
+
+        .kpi-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .kpi-label {
+            font-size: 0.84rem;
+            color: #cbd5e1;
+            font-weight: 700;
+        }
+
+        .kpi-badge {
+            font-size: 0.95rem;
+            padding: 4px 8px;
+            border-radius: 9px;
+            background: rgba(34, 211, 238, 0.16);
+            border: 1px solid rgba(103, 232, 249, 0.4);
+        }
+
+        .kpi-card.violet .kpi-badge {
+            background: rgba(168, 85, 247, 0.18);
+            border-color: rgba(196, 181, 253, 0.45);
+        }
+
+        .kpi-card.emerald .kpi-badge {
+            background: rgba(16, 185, 129, 0.18);
+            border-color: rgba(52, 211, 153, 0.45);
+        }
+
+        .kpi-num {
+            font-size: 1.8rem;
+            font-weight: 900;
+            margin-top: 8px;
+            color: #ffffff;
+            text-shadow: 0 0 14px rgba(103, 232, 249, 0.35);
+        }
+
+        .panel-card {
+            background:
+                radial-gradient(circle at 88% 12%, rgba(168, 85, 247, 0.2), transparent 45%),
+                radial-gradient(circle at 12% 90%, rgba(34, 211, 238, 0.18), transparent 50%),
+                linear-gradient(155deg, rgba(13, 27, 82, 0.9) 0%, rgba(7, 14, 48, 0.96) 100%);
+            border: 1.5px solid rgba(125, 211, 252, 0.82);
+            border-radius: 18px;
+            padding: 18px 22px;
+            box-shadow: 0 18px 44px rgba(2, 6, 23, 0.76), 0 0 28px rgba(34, 211, 238, 0.25);
+        }
+
+        .panel-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 13px;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .panel-top h2 {
+            font-size: 1.12rem;
+            font-weight: 800;
+            color: #ffffff;
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+            border-radius: 14px;
+            border: 1.2px solid rgba(125, 211, 252, 0.45);
+            background: rgba(7, 16, 52, 0.78);
+        }
+
+        .doc-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        .doc-table th {
+            text-align: left;
+            font-size: 0.83rem;
+            font-weight: 800;
+            color: #e0f2fe;
+            padding: 12px 15px;
+            background: linear-gradient(90deg, rgba(16, 35, 102, 0.95), rgba(34, 15, 88, 0.9));
+            border-bottom: 1.2px solid rgba(125, 211, 252, 0.36);
+        }
+
+        .doc-table td {
+            padding: 12px 15px;
+            font-size: 0.87rem;
+            color: #f1f5f9;
+            border-bottom: 1px solid rgba(125, 211, 252, 0.16);
+        }
+
+        .doc-table tbody tr {
+            transition: background 0.16s ease, box-shadow 0.16s ease;
+        }
+
+        .doc-table tbody tr:hover {
+            background: rgba(34, 211, 238, 0.11);
+            box-shadow: inset 3px 0 0 #67e8f9;
+        }
+
+        .doc-table tr:last-child td {
+            border-bottom: none;
+        }
+
+        .doc-name-cell {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-weight: 700;
+        }
+
+        .ext-tag {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 36px;
+            height: 23px;
+            padding: 0 6px;
+            border-radius: 6px;
+            font-size: 0.66rem;
+            font-weight: 800;
+            flex-shrink: 0;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.35);
+        }
+
+        .st-pill {
+            display: inline-block;
+            padding: 3px 11px;
+            border-radius: 999px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            background: rgba(16, 185, 129, 0.24);
+            border: 1px solid rgba(52, 211, 153, 0.75);
+            color: #a7f3d0;
+            box-shadow: 0 0 10px rgba(16, 185, 129, 0.25);
+        }
+
+        .st-pill.arch {
+            background: rgba(245, 158, 11, 0.24);
+            border-color: rgba(251, 191, 36, 0.78);
+            color: #fde68a;
+            box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
+        }
+
+        @media (max-width: 900px) {
+            .kpi-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        @media (max-width: 820px) {
+            .app-shell {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
 </head>
 <body>
-    <header class="site-header">
-        <div class="header-top">
-            <div class="brand-box">
-                <svg class="brand-logo-svg" viewBox="0 0 50 50" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<div class="app-shell">
+    <aside class="side-nav">
+        <div>
+            <div class="side-logo">
+                <svg width="56" height="40" viewBox="0 0 120 86" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <defs>
-                        <linearGradient id="dmsPrismGrad" x1="0" y1="0" x2="50" y2="50" gradientUnits="userSpaceOnUse">
-                            <stop offset="0%" stop-color="#7c3aed"/>
-                            <stop offset="55%" stop-color="#ec4899"/>
-                            <stop offset="100%" stop-color="#06b6d4"/>
+                        <linearGradient id="udSideCloud" x1="6" y1="6" x2="114" y2="78" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#e0f2fe"/>
+                            <stop offset="50%" stop-color="#38bdf8"/>
+                            <stop offset="100%" stop-color="#a855f7"/>
                         </linearGradient>
                     </defs>
-                    <rect width="50" height="50" rx="14" fill="url(#dmsPrismGrad)"/>
-                    <path d="M13 17.5C13 15.8431 14.3431 14.5 16 14.5H22.6L25.2 17.5H34C35.6569 17.5 37 18.8431 37 20.5V32.5C37 34.1569 35.6569 35.5 34 35.5H16C14.3431 35.5 13 34.1569 13 32.5V17.5Z" fill="#ffffff"/>
-                    <path d="M18.5 24H31.5M18.5 29H26.5" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round"/>
+                    <path d="M32 74H88C100.15 74 110 64.15 110 52C110 40.55 101.26 31.14 90.08 30.1C86.48 14.92 72.84 3.6 56.5 3.6C37.54 3.6 22.18 18.96 22.18 37.92C22.18 38.96 22.22 39.99 22.31 41C12.18 42.36 4.4 51.02 4.4 61.5C4.4 68.4 12.24 74 32 74Z"
+                          fill="#38bdf8" fill-opacity="0.38" stroke="url(#udSideCloud)" stroke-width="5"/>
+                    <path d="M58 60V31M58 31L45 44M58 31L71 44" stroke="#ffffff" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
-                <div>
-                    <div class="brand-title">Paneli i Përdoruesit</div>
-                    <div class="brand-subtitle">Menaxhimi i dokumenteve personale dhe arkivimit</div>
-                </div>
+                <div class="side-logo-title">DigiArchive</div>
             </div>
+
+            <nav class="nav-list">
+                <a href="user_dashboard.php" class="nav-btn active">
+                    <span class="nav-btn-left">🏠 Dashboard</span>
+                </a>
+                <a href="documents.php" class="nav-btn">
+                    <span class="nav-btn-left">📄 Dokumentet</span>
+                    <span>⌄</span>
+                </a>
+                <a href="archive.php" class="nav-btn">
+                    <span class="nav-btn-left">🗂️ Arkiva Digjitale</span>
+                </a>
+                <a href="katalogu.php" class="nav-btn">
+                    <span class="nav-btn-left">📁 Regjistri / Katalogu</span>
+                    <span>›</span>
+                </a>
+                <a href="settings.php" class="nav-btn">
+                    <span class="nav-btn-left">⚙️ Cilësimet</span>
+                </a>
+            </nav>
         </div>
-        <nav class="nav-bar">
-            <ul>
-                <li><a href="index.html">Ballina</a></li>
-                <li><a href="katalogu.php">Arkivi Publik</a></li>
-                <li><a href="user_dashboard.php" class="active">Paneli Im</a></li>
-                <li><a href="logout.php">Dil (<?= htmlspecialchars($_SESSION["username"] ?? "") ?>)</a></li>
-            </ul>
-        </nav>
-    </header>
 
-    <main>
+        <a href="logout.php" class="logout-link">↪ Dil nga llogaria</a>
+    </aside>
+
+    <main class="main-area">
+        <header class="top-bar">
+            <form method="GET" action="user_dashboard.php" class="search-pill">
+                <span style="color:#1e293b;">🔍</span>
+                <input type="text" name="q" value="<?= htmlspecialchars($q) ?>" placeholder="Kërko në dokumentet tuaja...">
+            </form>
+
+            <a href="settings.php" class="profile-pill">
+                <div class="profile-circle"><?= htmlspecialchars($userInitials) ?></div>
+                <div>
+                    <div style="font-size:0.84rem; font-weight:700; line-height:1.15;"><?= htmlspecialchars($userName) ?></div>
+                    <div style="font-size:0.72rem; color:#94a3b8; line-height:1.15;">Përdorues</div>
+                </div>
+            </a>
+        </header>
+
+        <?php if ($dbError !== ""): ?>
+            <div class="alert-err"><?= htmlspecialchars($dbError) ?></div>
+        <?php endif; ?>
+
+        <section class="hero-banner">
+            <div>
+                <div class="hero-tag">✦ HAPËSIRA PERSONALE DIGJITALE</div>
+                <h1>Mirësevini, <?= htmlspecialchars($userName) ?>!</h1>
+                <p>Menaxhoni dokumentet tuaja, ngarkoni skedarë të rinj dhe shfletoni arkivën digjitale.</p>
+            </div>
+            <div class="hero-actions">
+                <a href="katalogu.php" class="btn-secondary-glow">Shfleto Regjistrin</a>
+                <a href="documents.php" class="btn-primary-glow">+ Ngarko Dokument</a>
+            </div>
+        </section>
+
+        <section class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-top">
+                    <div class="kpi-label">Dokumentet e mia gjithsej</div>
+                    <span class="kpi-badge">📂</span>
+                </div>
+                <div class="kpi-num"><?= $myTotalDocs ?></div>
+            </div>
+            <div class="kpi-card violet">
+                <div class="kpi-top">
+                    <div class="kpi-label">Dokumente aktive</div>
+                    <span class="kpi-badge">⚡</span>
+                </div>
+                <div class="kpi-num"><?= $myActiveDocs ?></div>
+            </div>
+            <div class="kpi-card emerald">
+                <div class="kpi-top">
+                    <div class="kpi-label">Të arkivuara</div>
+                    <span class="kpi-badge">🗄️</span>
+                </div>
+                <div class="kpi-num"><?= $myArchivedDocs ?></div>
+            </div>
+        </section>
+
         <section class="panel-card">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
-                <h2>Mirë se erdhe, <?= htmlspecialchars($profile["full_name"] ?? "Përdorues") ?></h2>
-                <span class="badge badge-archived">Roli: Përdorues • <?= htmlspecialchars($profile["department"] ?? "Administratë") ?></span>
+            <div class="panel-top">
+                <h2>Dokumentet e fundit (të miat)</h2>
+                <a href="archive.php" style="font-size:0.84rem; font-weight:700;">Shiko arkivën →</a>
             </div>
 
-            <?php if ($msg !== ""): ?>
-                <div class="alert-ok"><?= htmlspecialchars($msg) ?></div>
-            <?php endif; ?>
-            <?php if ($err !== ""): ?>
-                <div class="alert-err"><?= htmlspecialchars($err) ?></div>
-            <?php endif; ?>
-
-            <h3>Regjistro Dokument të Ri</h3>
-            <form method="POST" enctype="multipart/form-data" class="form-grid" style="background: var(--surface-soft); padding: 18px; border-radius: 10px;">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">
-
-                <div class="form-group">
-                    <label for="titulli">Titulli i dokumentit:*</label>
-                    <input type="text" id="titulli" name="titulli" required>
-                </div>
-
-                <div class="form-group">
-                    <label for="numri_protokollit">Nr. Protokollit:*</label>
-                    <input type="text" id="numri_protokollit" name="numri_protokollit" placeholder="p.sh. ARK-2026-004" required>
-                </div>
-
-                <div class="form-group">
-                    <label for="kategoria_id">Kategoria:*</label>
-                    <select id="kategoria_id" name="kategoria_id" required>
-                        <option value="">-- Zgjidh kategorinë --</option>
-                        <?php foreach ($kategorite as $kat): ?>
-                            <option value="<?= (int)$kat["id"] ?>"><?= htmlspecialchars($kat["kodi"] . " - " . $kat["emri"]) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="versioni">Versioni:</label>
-                    <input type="text" id="versioni" name="versioni" value="v1.0">
-                </div>
-
-                <div class="form-group">
-                    <label for="statusi">Statusi:</label>
-                    <select id="statusi" name="statusi">
-                        <option value="Aktiv">Aktiv</option>
-                        <option value="Ne shqyrtim">Ne shqyrtim</option>
-                        <option value="I arkivuar">I arkivuar</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="foto_dokumenti">Foto / Skanim (JPG, PNG, WEBP):</label>
-                    <input type="file" id="foto_dokumenti" name="foto_dokumenti" accept=".jpg,.jpeg,.png,.webp,image/*">
-                </div>
-
-                <div class="form-group" style="grid-column: 1 / -1;">
-                    <label for="pershkrimi">Përshkrimi / Shënime:</label>
-                    <textarea id="pershkrimi" name="pershkrimi" rows="2"></textarea>
-                </div>
-
-                <button type="submit" name="create_doc" class="btn-primary">Ruaj Dokumentin</button>
-            </form>
-        </section>
-
-        <section class="panel-card">
-            <h3>Dokumentet e Mia</h3>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Foto</th>
-                        <th>Protokolli</th>
-                        <th>Titulli</th>
-                        <th>Kategoria</th>
-                        <th>Versioni</th>
-                        <th>Statusi</th>
-                        <th>Data</th>
-                        <th>Veprimet</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach ($myDocs as $doc): ?>
-                        <?php
-                            $badgeClass = match ($doc["statusi"]) {
-                                "Aktiv" => "badge-active",
-                                "Ne shqyrtim" => "badge-review",
-                                default => "badge-archived",
-                            };
-                        ?>
+            <div class="table-wrap">
+                <table class="doc-table">
+                    <thead>
                         <tr>
-                            <td>
-                                <?php if (!empty($doc["foto_path"])): ?>
-                                    <img src="<?= htmlspecialchars($doc["foto_path"]) ?>" alt="Foto dokumenti" class="doc-thumb-sm">
-                                <?php else: ?>
-                                    <span style="color: var(--text-muted); font-size: 0.8rem;">—</span>
-                                <?php endif; ?>
-                            </td>
-                            <td><strong><?= htmlspecialchars($doc["numri_protokollit"]) ?></strong></td>
-                            <td><?= htmlspecialchars($doc["titulli"]) ?></td>
-                            <td><?= htmlspecialchars($doc["kategoria"]) ?></td>
-                            <td><?= htmlspecialchars($doc["versioni"]) ?></td>
-                            <td><span class="badge <?= $badgeClass ?>"><?= htmlspecialchars($doc["statusi"]) ?></span></td>
-                            <td><?= htmlspecialchars($doc["created_at"]) ?></td>
-                            <td style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                <?php if ($doc["statusi"] !== "I arkivuar"): ?>
-                                    <form method="POST" style="display: inline;">
-                                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">
-                                        <input type="hidden" name="doc_id" value="<?= (int)$doc["id"] ?>">
-                                        <button type="submit" name="archive_doc" class="btn-secondary" style="padding: 5px 10px; font-size: 0.82rem;">Arkivo</button>
-                                    </form>
-                                <?php endif; ?>
-                                <form method="POST" style="display: inline;" onsubmit="return confirm('Fshij këtë dokument?');">
-                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">
-                                    <input type="hidden" name="doc_id" value="<?= (int)$doc["id"] ?>">
-                                    <button type="submit" name="delete_doc" class="btn-secondary" style="padding: 5px 10px; font-size: 0.82rem; color: var(--danger-fg);">Fshij</button>
-                                </form>
-                            </td>
+                            <th>Dokumenti</th>
+                            <th>Protokolli</th>
+                            <th>Kategoria</th>
+                            <th>Statusi</th>
+                            <th>Data</th>
                         </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </section>
-
-        <section class="panel-card">
-            <h3>Dokumente të Preferuara (Shkurtore)</h3>
-            <form method="POST" class="form-grid" style="margin-bottom: 14px;">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf) ?>">
-                <div class="form-group">
-                    <select name="fav_doc_id" required>
-                        <option value="">-- Zgjidh dokumentin --</option>
-                        <?php foreach ($allDocs as $ad): ?>
-                            <option value="<?= (int)$ad["id"] ?>"><?= htmlspecialchars($ad["numri_protokollit"] . " - " . $ad["titulli"]) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <button type="submit" name="add_fav" class="btn-primary">Shto te të preferuarat</button>
-                </div>
-            </form>
-
-            <ul style="list-style: none; display: flex; flex-wrap: wrap; gap: 10px;">
-                <?php foreach ($favorites as $f): ?>
-                    <li style="background: var(--surface-soft); border: 1px solid var(--border); padding: 7px 14px; border-radius: 999px; font-size: 0.88rem;">
-                        <strong><?= htmlspecialchars($f["numri_protokollit"]) ?></strong> — <?= htmlspecialchars($f["titulli"]) ?>
-                        <a href="user_dashboard.php?remove_fav=<?= (int)$f["id"] ?>" style="margin-left: 8px; color: var(--danger-fg); font-weight: bold;">✕</a>
-                    </li>
-                <?php endforeach; ?>
-            </ul>
+                    </thead>
+                    <tbody>
+                        <?php if (empty($recentDocs)): ?>
+                            <tr>
+                                <td colspan="5" style="text-align:center; color:#94a3b8; padding:20px;">
+                                    <?php if ($q !== ""): ?>
+                                        Nuk u gjet asnjë dokument i juaji për kërkimin <strong><?= htmlspecialchars($q) ?></strong>.
+                                    <?php else: ?>
+                                        Nuk keni ende dokumente të regjistruara. Klikoni <strong>+ Ngarko Dokument</strong> për të shtuar të parin.
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php else: ?>
+                            <?php foreach ($recentDocs as $d): ?>
+                                <?php
+                                $b = ud_ext_badge((string)$d["titulli"], $d["foto_path"] ?? null);
+                                $isArch = (($d["statusi"] ?? "") === "I arkivuar");
+                                $dtFmt = ud_format_date($d["created_at"] ?? null);
+                                ?>
+                                <tr>
+                                    <td>
+                                        <a href="documents.php?category=<?= urlencode((string)$d["kategoria"]) ?>" class="doc-name-cell" style="color:#ffffff;">
+                                            <span class="ext-tag" style="background:<?= htmlspecialchars($b["bg"]) ?>; color:<?= htmlspecialchars($b["fg"]) ?>;">
+                                                <?= htmlspecialchars($b["label"]) ?>
+                                            </span>
+                                            <span><?= htmlspecialchars((string)$d["titulli"]) ?></span>
+                                        </a>
+                                    </td>
+                                    <td><?= htmlspecialchars((string)$d["numri_protokollit"]) ?></td>
+                                    <td><?= htmlspecialchars((string)$d["kategoria"]) ?></td>
+                                    <td>
+                                        <span class="st-pill <?= $isArch ? 'arch' : '' ?>">
+                                            <?= htmlspecialchars((string)$d["statusi"]) ?>
+                                        </span>
+                                    </td>
+                                    <td><?= htmlspecialchars($dtFmt) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
         </section>
     </main>
-
-    <footer class="site-footer">
-        <p>&copy; 2026 Sistemi i Menaxhimit të Dokumenteve dhe Arkivës Digjitale</p>
-    </footer>
+</div>
 </body>
 </html>
