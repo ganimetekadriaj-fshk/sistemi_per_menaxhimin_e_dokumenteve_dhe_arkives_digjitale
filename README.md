@@ -6,8 +6,6 @@
 **Lënda:** Projekt – Praktikë Profesionale  
 **Semestri:** V
 
----
-
 ## 1. Përshkrimi i projektit
 
 Sistemi për Menaxhimin e Dokumenteve dhe Arkivës Digjitale është një aplikacion web i zhvilluar për regjistrimin, organizimin, menaxhimin dhe arkivimin elektronik të dokumenteve.
